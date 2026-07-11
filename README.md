@@ -174,6 +174,85 @@ Requires [Node.js](https://nodejs.org/) v18+.
 
 </details>
 
+## Multi-agent orchestration with `lmux`
+
+This fork adds **`lmux`** — a cmux-style local control API so an agent running in
+one pane can enumerate, drive, and read **other** panes using nothing but a
+shell command. No external message queue, no MCP wiring: every pane the app
+spawns is addressable over a Unix domain socket.
+
+**How it works**
+
+- On launch the app opens a control socket at
+  `$XDG_RUNTIME_DIR/lmux/control.sock` (falls back to
+  `~/.parallel-code/lmux/control.sock`).
+- Every pane it spawns gets `lmux` on its `PATH` plus `LMUX_SOCK`,
+  `LMUX_AGENT_ID` (the pane's own id) and `LMUX_TASK_ID` in its environment — so
+  an agent inside a pane can call `lmux` and immediately address its siblings.
+- `list` / `read` / `send` are served straight from the app's PTYs; `new` creates
+  a task + git worktree through the app's normal task-creation flow.
+
+> **Security boundary (by design):** the socket has no token — access is gated by
+> the `0700` socket directory. That means **any process running as your user has
+> full control of every pane** (read its terminal contents, send it input). This
+> matches cmux and is the point of the feature; don't enable it on a shared UID.
+
+**Install the CLI on your PATH** (agents get it automatically; this is for your
+own terminals):
+
+```sh
+ln -s "$(pwd)/cli/lmux" ~/.local/bin/lmux
+```
+
+**Commands**
+
+| Command                                                                       | What it does                                                           |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `lmux list`                                                                   | List every pane: short id, kind, task name, last line                  |
+| `lmux read <id> [--lines N]`                                                  | Print a pane's output (ANSI-stripped scrollback)                       |
+| `lmux send <id> "<text>" [--enter] [--raw]`                                   | Send input to a pane (`--enter` presses Return; `--raw` = exact bytes) |
+| `lmux new --name X --prompt "…" [--project P] [--agent claude] [--base main]` | Create a new pane with its own worktree; prints `{taskId, agentId}`    |
+| `lmux self`                                                                   | Print this pane's own `agentId`/`taskId` (handy in scripts)            |
+
+`<id>` may be a full agentId or any unambiguous prefix (≥ 6 chars). When run
+inside a managed pane, `lmux new` infers the project from `LMUX_TASK_ID`; from a
+plain terminal, pass `--project` (or it uses the only open project).
+
+**The primary → helper workflow**
+
+```sh
+# inside pane A (a Claude Code pane, or any shell):
+lmux list                                        # discover the other panes
+B=$(lmux new --name tests --agent claude --prompt "run the tests" | \
+      node -e 'process.stdin.on("data",d=>console.log(JSON.parse(d).agentId))')
+lmux send "$B" "focus on the failing auth test" --enter
+lmux read "$B" --lines 40                         # read what the helper did
+```
+
+**Live demo** (two shell panes, one driving the other — captured from a real run):
+
+```text
+### create two panes, each in its own git worktree
+lmux new demoB -> {"taskId":"cb82eef0…","agentId":"fe034a82…"}
+lmux new demoA -> {"taskId":"5f7df622…","agentId":"5ea58545…"}
+
+### lmux list
+fe034a82  agent  demoB  [realni@host demob-cb82ee]$
+5ea58545  agent  demoA  [realni@host demoa-5f7df6]$
+
+### pane A uses lmux to drive pane B:  lmux send A "lmux send B 'echo VIA_PANE_A' --enter"
+### lmux read B  ->
+    [realni@host demob-cb82ee]$ echo VIA_PANE_A
+    VIA_PANE_A
+
+### git worktree list  ->
+    /home/…/lmux/.worktrees/task/demoa-5f7df6   [task/demoa-5f7df6]
+    /home/…/lmux/.worktrees/task/demob-cb82ee   [task/demob-cb82ee]
+```
+
+Design and implementation notes live in
+`docs/superpowers/specs/` and `docs/superpowers/plans/`.
+
 ---
 
 If Parallel Code saves you time, consider giving it a [star on GitHub](https://github.com/johannesjo/parallel-code). It helps others find the project.
