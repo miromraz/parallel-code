@@ -30,7 +30,11 @@ export interface ControlDeps {
   getTaskName(taskId: string): string;
   getAgentScrollback(agentId: string): string | null;
   resolveAgentId(input: string): AgentIdResolution;
-  sendToAgent(agentId: string, data: string, opts: { enter?: boolean; raw?: boolean }): Promise<void>;
+  sendToAgent(
+    agentId: string,
+    data: string,
+    opts: { enter?: boolean; raw?: boolean },
+  ): Promise<void>;
   createPane(req: CreatePaneRequest): Promise<{ taskId: string; agentId: string }>;
 }
 
@@ -61,7 +65,9 @@ function lastLineOf(text: string): string {
   return (lines[lines.length - 1] ?? '').trim();
 }
 
-function readBody(req: http.IncomingMessage): Promise<{ ok: true; value: unknown } | { ok: false }> {
+function readBody(
+  req: http.IncomingMessage,
+): Promise<{ ok: true; value: unknown } | { ok: false }> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -90,11 +96,7 @@ function readBody(req: http.IncomingMessage): Promise<{ ok: true; value: unknown
 }
 
 /** Resolve an agentId, writing the appropriate error response and returning null on failure. */
-function resolveOrRespond(
-  deps: ControlDeps,
-  res: http.ServerResponse,
-  raw: string,
-): string | null {
+function resolveOrRespond(deps: ControlDeps, res: http.ServerResponse, raw: string): string | null {
   const r = deps.resolveAgentId(decodeURIComponent(raw));
   if (r.status === 'ok') return r.agentId;
   if (r.status === 'ambiguous') {
