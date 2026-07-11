@@ -112,6 +112,23 @@ export default [
     },
   },
 
+  // lmux CLI (ESM Node script): Node globals; console output is the point.
+  {
+    files: ['cli/**/*.mjs'],
+    languageOptions: {
+      sourceType: 'module',
+      globals: {
+        process: 'readonly',
+        console: 'readonly',
+        Buffer: 'readonly',
+        setTimeout: 'readonly',
+      },
+    },
+    rules: {
+      'no-console': 'off',
+    },
+  },
+
   // Disable rules that conflict with Prettier (must be last)
   eslintConfigPrettier,
 ];
