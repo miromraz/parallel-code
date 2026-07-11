@@ -128,6 +128,14 @@
       {
         "from": "docker/",
         "to": "docker/"
+      },
+      {
+        "from": "cli/",
+        "to": "cli/"
+      },
+      {
+        "from": "skills/",
+        "to": "skills/"
       }
     ],
     "linux": {
