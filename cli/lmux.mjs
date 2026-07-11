@@ -9,6 +9,13 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+// Exit quietly when our reader goes away (e.g. `lmux watch | head`) instead of
+// crashing with an unhandled EPIPE — this is a stream error, not a rejection.
+process.stdout.on('error', (e) => {
+  if (e.code === 'EPIPE') process.exit(0);
+  throw e;
+});
+
 function sockPath() {
   if (process.env.LMUX_SOCK) return process.env.LMUX_SOCK;
   const base = process.env.XDG_RUNTIME_DIR || path.join(os.homedir(), '.parallel-code');

@@ -4,6 +4,7 @@
 
 import os from 'node:os';
 import path from 'node:path';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /** Unix socket path: $XDG_RUNTIME_DIR/lmux/control.sock, else ~/.parallel-code/lmux/control.sock */
@@ -14,9 +15,14 @@ export function controlSocketPath(): string {
 
 /** Directory holding the `lmux` executable to prepend to spawned panes' PATH. */
 export function lmuxBinDir(): string {
-  // This file compiles to dist-electron/control/paths.js; repo `cli/` is two
-  // levels up (dist-electron/control -> dist-electron -> repo root -> cli).
-  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli');
+  // Dev/from-source: this file compiles to dist-electron/control/paths.js, so the
+  // repo `cli/` is two levels up (dist-electron/control -> dist-electron -> repo).
+  const fromSource = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli');
+  if (fs.existsSync(fromSource)) return fromSource;
+  // Packaged build: `cli/` ships as an electron-builder extraResource under
+  // process.resourcesPath (dist-electron lives inside app.asar, cli/ does not).
+  if (process.resourcesPath) return path.join(process.resourcesPath, 'cli');
+  return fromSource;
 }
 
 /** Absolute path to the `lmux` executable, for agents whose PATH is reset. */

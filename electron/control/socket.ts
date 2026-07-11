@@ -163,6 +163,10 @@ async function handle(
     const initial = decodeScrollback(deps.getAgentScrollback(agentId));
     if (initial) res.write(JSON.stringify({ agentId, data: initial }) + '\n');
     const cb = (encoded: string): void => {
+      // Bound memory: if a slow reader lets the write buffer back up, drop this
+      // batch rather than growing the buffer without limit. A watch is a tail,
+      // not a guaranteed-delivery log.
+      if (res.writableLength > 1024 * 1024) return;
       const text = stripAnsi(Buffer.from(encoded, 'base64').toString('utf8'));
       res.write(JSON.stringify({ agentId, data: text }) + '\n');
     };
