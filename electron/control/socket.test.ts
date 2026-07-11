@@ -14,13 +14,18 @@ async function withServer(deps: ControlDeps, fn: (port: number) => Promise<void>
   }
 }
 
-async function req(port: number, method: string, path: string, body?: unknown) {
+async function req<T = unknown>(
+  port: number,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; json: T }> {
   const r = await fetch(`http://127.0.0.1:${port}${path}`, {
     method,
     headers: { 'content-type': 'application/json' },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
-  return { status: r.status, json: (await r.json().catch(() => null)) as any };
+  return { status: r.status, json: (await r.json().catch(() => null)) as T };
 }
 
 function baseDeps(overrides: Partial<ControlDeps> = {}): ControlDeps {
@@ -44,7 +49,9 @@ function baseDeps(overrides: Partial<ControlDeps> = {}): ControlDeps {
 describe('control handler', () => {
   it('GET /panes lists panes with names', async () => {
     await withServer(baseDeps(), async (port) => {
-      const { status, json } = await req(port, 'GET', '/panes');
+      const { status, json } = await req<
+        Array<{ agentId: string; taskName: string; isShell: boolean }>
+      >(port, 'GET', '/panes');
       expect(status).toBe(200);
       expect(json).toHaveLength(2);
       expect(json[0]).toMatchObject({ agentId: 'aaaaaa11-0000', isShell: false });
@@ -121,7 +128,10 @@ describe('control handler', () => {
       }),
     });
     await withServer(deps, async (port) => {
-      const { status, json } = await req(port, 'POST', '/panes', { name: 'x', prompt: 'go' });
+      const { status, json } = await req<{ error: string }>(port, 'POST', '/panes', {
+        name: 'x',
+        prompt: 'go',
+      });
       expect(status).toBe(400);
       expect(json.error).toContain('project');
     });
