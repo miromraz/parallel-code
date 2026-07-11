@@ -9,6 +9,7 @@ import { RingBuffer } from '../remote/ring-buffer.js';
 import { resolveUserShell } from '../user-shell.js';
 import { ensureClaudeSandboxFiles, ensureSandboxExcludes } from './git.js';
 import { debug as logDebug } from '../log.js';
+import { controlSocketPath, lmuxBinDir } from '../control/paths.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -263,7 +264,9 @@ export function spawnAgent(
   ]);
   const safeEnvOverrides: Record<string, string> = {};
   for (const [k, v] of Object.entries(args.env ?? {})) {
-    if (!ENV_BLOCK_LIST.has(k)) safeEnvOverrides[k] = v;
+    // Also reject LMUX_* so a renderer/agent can't spoof its control identity;
+    // those are set below by the main process only.
+    if (!ENV_BLOCK_LIST.has(k) && !k.startsWith('LMUX_')) safeEnvOverrides[k] = v;
   }
 
   const spawnEnv: Record<string, string> = {
@@ -272,6 +275,16 @@ export function spawnAgent(
     COLORTERM: 'truecolor',
     ...safeEnvOverrides,
   };
+
+  // lmux control API: make every host pane addressable + able to address others.
+  // Injected after the override merge so identity can't be clobbered. Not set for
+  // Docker panes (the host socket/CLI aren't in the container — v1 scope).
+  if (!args.dockerMode) {
+    spawnEnv.LMUX_SOCK = controlSocketPath();
+    spawnEnv.LMUX_AGENT_ID = args.agentId;
+    spawnEnv.LMUX_TASK_ID = args.taskId;
+    spawnEnv.PATH = `${lmuxBinDir()}:${spawnEnv.PATH ?? ''}`;
+  }
 
   // Clear env vars that prevent nested agent sessions
   delete spawnEnv.CLAUDECODE;
