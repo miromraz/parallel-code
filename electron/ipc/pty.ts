@@ -428,6 +428,7 @@ export function spawnAgent(
   };
 
   proc.onData((data: string) => {
+    trackBracketedPaste(args.agentId, data);
     const chunk = Buffer.from(data, 'utf8');
 
     // Maintain tail buffer for exit diagnostics
@@ -495,6 +496,7 @@ export function spawnAgent(
 
     emitPtyEvent('exit', args.agentId, { exitCode, signal });
     sessions.delete(args.agentId);
+    bracketedPasteAgents.delete(args.agentId);
   });
 
   emitPtyEvent('spawn', args.agentId);
@@ -591,6 +593,51 @@ export function getAgentScrollback(agentId: string): string | null {
 /** Return all active agent IDs. */
 export function getActiveAgentIds(): string[] {
   return Array.from(sessions.keys());
+}
+
+export type AgentIdResolution =
+  | { status: 'ok'; agentId: string }
+  | { status: 'ambiguous' }
+  | { status: 'not_found' };
+
+/**
+ * Resolve a full agentId or an unambiguous (>=6 char) prefix against a list of
+ * ids. Exact match always wins. Used by the lmux control socket so callers can
+ * pass short ids while automation gets the resolved full id back.
+ */
+export function resolveAgentIdFrom(ids: string[], input: string): AgentIdResolution {
+  if (ids.includes(input)) return { status: 'ok', agentId: input };
+  if (input.length < 6) return { status: 'not_found' };
+  const matches = ids.filter((id) => id.startsWith(input));
+  if (matches.length === 1) return { status: 'ok', agentId: matches[0] };
+  if (matches.length > 1) return { status: 'ambiguous' };
+  return { status: 'not_found' };
+}
+
+/** Resolve against the live session set. */
+export function resolveAgentId(input: string): AgentIdResolution {
+  return resolveAgentIdFrom(getActiveAgentIds(), input);
+}
+
+// Central bracketed-paste tracking. PTYs announce bracketed paste mode with the
+// CSI ? 2004 h/l escape; lmux's semantic send wraps text in paste markers only
+// when the target pane has it enabled. (The coordinator tracks this separately
+// for its own agents; centralizing here lets lmux address any pane.)
+const bracketedPasteAgents = new Set<string>();
+
+/** Whether the given agent currently has bracketed paste mode enabled. */
+export function isBracketedPasteEnabled(agentId: string): boolean {
+  return bracketedPasteAgents.has(agentId);
+}
+
+function trackBracketedPaste(agentId: string, text: string): void {
+  // eslint-disable-next-line no-control-regex -- CSI ? 2004 h/l toggles bracketed paste.
+  const re = /\x1b\[\?2004([hl])/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m[1] === 'h') bracketedPasteAgents.add(agentId);
+    else bracketedPasteAgents.delete(agentId);
+  }
 }
 
 /** Return metadata for a specific agent, or null if not found. */
