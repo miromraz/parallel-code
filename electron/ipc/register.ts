@@ -14,12 +14,17 @@ import {
   countRunningAgents,
   killAllAgents,
   getAgentMeta,
+  getActiveAgentIds,
+  getAgentScrollback,
+  resolveAgentId,
   isDockerAvailable,
   dockerImageExists,
   buildDockerImage,
   resolveProjectDockerfile,
   projectImageTag,
 } from './pty.js';
+import { sendToAgent } from '../control/send.js';
+import { startControlSocket, type ControlSocketHandle } from '../control/socket.js';
 import {
   ensurePlansDirectory,
   startPlanWatcher,
@@ -392,6 +397,17 @@ function appendGitExclude(worktreeRoot: string, marker: string, block: string): 
   } catch (err) {
     console.warn(`[MCP] Could not git-exclude ${marker}:`, err);
   }
+}
+
+// lmux control socket. Started once from registerAllHandlers (it needs the
+// renderer bridge + taskNames from that scope); closed from main.ts on quit.
+let controlSocket: ControlSocketHandle | null = null;
+
+/** Close the lmux control socket. Called from main.ts before-quit. */
+export async function stopControlSocket(): Promise<void> {
+  const handle = controlSocket;
+  controlSocket = null;
+  if (handle) await handle.close();
 }
 
 export function registerAllHandlers(win: BrowserWindow): void {
@@ -1249,6 +1265,25 @@ export function registerAllHandlers(win: BrowserWindow): void {
       base?: string;
     }) => callRenderer<{ taskId: string; agentId: string }>(IPC.Remote_CreateTaskRequest, req),
   };
+
+  // Start the lmux control socket (once). Serves list/read/send from pty
+  // primitives directly and create-pane through the renderer bridge above.
+  if (!controlSocket) {
+    startControlSocket({
+      getActiveAgentIds,
+      getAgentScrollback,
+      getAgentMeta,
+      getTaskName: (t: string) => taskNames.get(t) ?? t,
+      resolveAgentId,
+      sendToAgent,
+      createPane: mobileTaskBridge.createPane,
+    })
+      .then((handle) => {
+        controlSocket = handle;
+        console.warn(`[lmux] control socket listening at ${handle.sockPath}`);
+      })
+      .catch((err) => console.warn('[lmux] control socket failed to start:', err));
+  }
 
   ipcMain.handle(IPC.GeneratePairingPin, () => {
     if (!remoteServer) throw new Error('Remote server is not running');

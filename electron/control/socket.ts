@@ -16,7 +16,7 @@ import type { AgentIdResolution } from '../ipc/pty.js';
 import { controlSocketPath } from './paths.js';
 
 export interface CreatePaneRequest {
-  name?: string;
+  name: string;
   prompt?: string;
   fromTaskId?: string;
   project?: string;

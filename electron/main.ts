@@ -3,7 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
-import { registerAllHandlers } from './ipc/register.js';
+import { registerAllHandlers, stopControlSocket } from './ipc/register.js';
 import { registerLogHandler } from './log.js';
 import { installIpcTracing } from './ipc/trace.js';
 import { killAllAgents } from './ipc/pty.js';
@@ -207,6 +207,9 @@ app.on('before-quit', () => {
   killAllAgents();
   stopAllPlanWatchers();
   stopAllStepsWatchers();
+  // Best-effort close + socket-file unlink; a missed unlink is covered by the
+  // stale-socket probe on next start.
+  void stopControlSocket();
 });
 
 app.on('window-all-closed', () => {
