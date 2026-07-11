@@ -9,7 +9,7 @@ import { RingBuffer } from '../remote/ring-buffer.js';
 import { resolveUserShell } from '../user-shell.js';
 import { ensureClaudeSandboxFiles, ensureSandboxExcludes } from './git.js';
 import { debug as logDebug } from '../log.js';
-import { controlSocketPath, lmuxBinDir } from '../control/paths.js';
+import { controlSocketPath, lmuxBinDir, lmuxCliPath } from '../control/paths.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -283,6 +283,8 @@ export function spawnAgent(
     spawnEnv.LMUX_SOCK = controlSocketPath();
     spawnEnv.LMUX_AGENT_ID = args.agentId;
     spawnEnv.LMUX_TASK_ID = args.taskId;
+    // Absolute path to the CLI as a fallback for agents/subagents that reset PATH.
+    spawnEnv.LMUX_CLI = lmuxCliPath();
     spawnEnv.PATH = `${lmuxBinDir()}:${spawnEnv.PATH ?? ''}`;
   }
 

@@ -36,6 +36,8 @@ export interface ControlDeps {
     opts: { enter?: boolean; raw?: boolean },
   ): Promise<void>;
   createPane(req: CreatePaneRequest): Promise<{ taskId: string; agentId: string }>;
+  subscribeToAgent(agentId: string, cb: (encoded: string) => void): boolean;
+  unsubscribeFromAgent(agentId: string, cb: (encoded: string) => void): void;
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -152,6 +154,28 @@ async function handle(
     return sendJson(res, 200, { agentId, output: text });
   }
 
+  // GET /panes/:id/watch — stream live output as NDJSON until the client disconnects.
+  if (method === 'GET' && parts.length === 3 && parts[0] === 'panes' && parts[2] === 'watch') {
+    const agentId = resolveOrRespond(deps, res, parts[1]);
+    if (!agentId) return;
+    res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-cache' });
+    // Seed with the current scrollback so a watcher has immediate context.
+    const initial = decodeScrollback(deps.getAgentScrollback(agentId));
+    if (initial) res.write(JSON.stringify({ agentId, data: initial }) + '\n');
+    const cb = (encoded: string): void => {
+      const text = stripAnsi(Buffer.from(encoded, 'base64').toString('utf8'));
+      res.write(JSON.stringify({ agentId, data: text }) + '\n');
+    };
+    if (!deps.subscribeToAgent(agentId, cb)) {
+      res.end();
+      return;
+    }
+    const cleanup = (): void => deps.unsubscribeFromAgent(agentId, cb);
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    return; // response stays open — do not end it here
+  }
+
   // POST /panes/:id/send
   if (method === 'POST' && parts.length === 3 && parts[0] === 'panes' && parts[2] === 'send') {
     const body = await readBody(req);
@@ -230,17 +254,25 @@ async function ensureFreeSocket(sockPath: string): Promise<void> {
 
 /** Start the control socket server. Idempotency/lifecycle per spec §4.1. */
 export async function startControlSocket(deps: ControlDeps): Promise<ControlSocketHandle> {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   const sockPath = controlSocketPath();
   const dir = path.dirname(sockPath);
+
+  // Directory must be private to us. This is lmux's security boundary: the flat
+  // "any same-UID process has full authority" model is enforced by these file
+  // permissions. We deliberately do NOT do a per-connection SO_PEERCRED check —
+  // Node exposes no such API, and it would be redundant: a 0700 dir + 0600
+  // socket already restricts connections to this UID, which is exactly the
+  // boundary we accept. So we verify (not just attempt) the perms and refuse to
+  // serve if the directory isn't private.
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const st = fs.statSync(dir);
-  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+  fs.chmodSync(dir, 0o700);
+  const dirSt = fs.statSync(dir);
+  if (uid !== null && dirSt.uid !== uid) {
     throw new Error(`lmux: control dir ${dir} is not owned by the current user`);
   }
-  try {
-    fs.chmodSync(dir, 0o700);
-  } catch {
-    // best-effort; ownership check above is the real guard
+  if ((dirSt.mode & 0o077) !== 0) {
+    throw new Error(`lmux: control dir ${dir} is group/other-accessible; refusing to start`);
   }
   await ensureFreeSocket(sockPath);
 
@@ -253,10 +285,19 @@ export async function startControlSocket(deps: ControlDeps): Promise<ControlSock
       resolve();
     });
   });
-  try {
-    fs.chmodSync(sockPath, 0o600);
-  } catch {
-    // socket perms are advisory; the 0700 dir is the real gate
+
+  // Lock the socket file to 0600 and verify it landed; bail (closing the server)
+  // rather than serve a world-connectable socket.
+  fs.chmodSync(sockPath, 0o600);
+  const sockSt = fs.statSync(sockPath);
+  if ((uid !== null && sockSt.uid !== uid) || (sockSt.mode & 0o077) !== 0) {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    try {
+      fs.unlinkSync(sockPath);
+    } catch {
+      // ignore
+    }
+    throw new Error(`lmux: control socket ${sockPath} is not private (uid/mode check failed)`);
   }
 
   const conns = new Set<net.Socket>();

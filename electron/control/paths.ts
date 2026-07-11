@@ -18,3 +18,8 @@ export function lmuxBinDir(): string {
   // levels up (dist-electron/control -> dist-electron -> repo root -> cli).
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli');
 }
+
+/** Absolute path to the `lmux` executable, for agents whose PATH is reset. */
+export function lmuxCliPath(): string {
+  return path.join(lmuxBinDir(), 'lmux');
+}

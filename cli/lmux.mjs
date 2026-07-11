@@ -6,6 +6,8 @@
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 function sockPath() {
   if (process.env.LMUX_SOCK) return process.env.LMUX_SOCK;
@@ -43,6 +45,47 @@ function call(method, p, body) {
   });
 }
 
+// Open a streaming GET over the socket; call onLine(obj) per NDJSON line. Runs
+// until the process is interrupted or the server closes.
+function stream(p, onLine) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ socketPath: sockPath(), method: 'GET', path: p }, (res) => {
+      if (res.statusCode !== 200) {
+        let d = '';
+        res.on('data', (c) => (d += c));
+        res.on('end', () => reject(new Error(`lmux: ${res.statusCode} ${d}`)));
+        return;
+      }
+      res.setEncoding('utf8');
+      let buf = '';
+      res.on('data', (chunk) => {
+        buf += chunk;
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 1);
+          if (line) {
+            try {
+              onLine(JSON.parse(line));
+            } catch {
+              /* skip malformed line */
+            }
+          }
+        }
+      });
+      res.on('end', resolve);
+    });
+    req.on('error', (e) =>
+      reject(
+        e.code === 'ENOENT' || e.code === 'ECONNREFUSED'
+          ? new Error('lmux: control socket not found — is Parallel Code running?')
+          : e,
+      ),
+    );
+    req.end();
+  });
+}
+
 function die(msg, code = 1) {
   console.error(msg);
   process.exit(code);
@@ -51,7 +94,7 @@ function die(msg, code = 1) {
 const [cmd, ...rest] = process.argv.slice(2);
 
 // Flags that take a value; everything else `--x` is a boolean.
-const VALUE_FLAGS = new Set(['lines', 'name', 'prompt', 'project', 'agent', 'base']);
+const VALUE_FLAGS = new Set(['lines', 'name', 'prompt', 'project', 'agent', 'base', 'dir']);
 const positionals = [];
 const flags = {};
 for (let i = 0; i < rest.length; i++) {
@@ -136,7 +179,55 @@ async function main() {
     return;
   }
 
-  die('lmux <list | read <id> | send <id> "text" [--enter] | new --name X --prompt "…" | self>');
+  if (cmd === 'watch') {
+    const id = positionals[0];
+    if (!id) die('usage: lmux watch <agentId>');
+    await stream(`/panes/${encodeURIComponent(id)}/watch`, (obj) => {
+      if (typeof obj.data === 'string') process.stdout.write(obj.data);
+    });
+    return;
+  }
+
+  if (cmd === 'rpc') {
+    const m = positionals[0];
+    const p = positionals[1];
+    if (!m || !p) die('usage: lmux rpc <METHOD> <path> [jsonBody]');
+    let body;
+    if (positionals[2] !== undefined) {
+      try {
+        body = JSON.parse(positionals[2]);
+      } catch {
+        die('lmux rpc: body must be valid JSON');
+      }
+    }
+    const { status, body: resp } = await call(m.toUpperCase(), p, body);
+    console.log(typeof resp === 'string' ? resp : JSON.stringify(resp, null, 2));
+    if (status >= 400) process.exit(1);
+    return;
+  }
+
+  if (cmd === 'install-skill') {
+    const src = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '..',
+      'skills',
+      'lmux',
+      'SKILL.md',
+    );
+    if (!fs.existsSync(src)) die(`lmux: skill file not found at ${src}`);
+    const destDir = flag('dir') || path.join(os.homedir(), '.claude', 'skills', 'lmux');
+    fs.mkdirSync(destDir, { recursive: true });
+    const dest = path.join(destDir, 'SKILL.md');
+    fs.copyFileSync(src, dest);
+    console.log(`installed lmux skill -> ${dest}`);
+    return;
+  }
+
+  die(
+    'lmux <list | read <id> [--lines N] | send <id> "text" [--enter|--raw] | ' +
+      'new --name X --prompt "…" [--agent A] | watch <id> | rpc <METHOD> <path> [json] | ' +
+      'install-skill [--dir D] | self>',
+  );
 }
 
 main().catch((e) => die(e.message));

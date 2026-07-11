@@ -17,6 +17,8 @@ import {
   getActiveAgentIds,
   getAgentScrollback,
   resolveAgentId,
+  subscribeToAgent,
+  unsubscribeFromAgent,
   isDockerAvailable,
   dockerImageExists,
   buildDockerImage,
@@ -1277,6 +1279,8 @@ export function registerAllHandlers(win: BrowserWindow): void {
       resolveAgentId,
       sendToAgent,
       createPane: mobileTaskBridge.createPane,
+      subscribeToAgent,
+      unsubscribeFromAgent,
     })
       .then((handle) => {
         controlSocket = handle;

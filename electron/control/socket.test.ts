@@ -42,6 +42,8 @@ function baseDeps(overrides: Partial<ControlDeps> = {}): ControlDeps {
           : { status: 'not_found' },
     sendToAgent: vi.fn(async () => {}),
     createPane: vi.fn(async () => ({ taskId: 'newT', agentId: 'newA' })),
+    subscribeToAgent: vi.fn(() => true),
+    unsubscribeFromAgent: vi.fn(() => {}),
     ...overrides,
   };
 }
@@ -142,5 +144,49 @@ describe('control handler', () => {
       const { status } = await req(port, 'GET', '/nope');
       expect(status).toBe(404);
     });
+  });
+
+  it('GET /watch streams initial scrollback + live output, unsubscribes on close', async () => {
+    let captured: ((encoded: string) => void) | null = null;
+    const unsub = vi.fn(() => {});
+    const deps = baseDeps({
+      subscribeToAgent: (_id, cb) => {
+        captured = cb;
+        return true;
+      },
+      unsubscribeFromAgent: unsub,
+    });
+    const server = http.createServer(createControlHandler(deps));
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as AddressInfo).port;
+
+    const lines: string[] = [];
+    await new Promise<void>((resolve) => {
+      const request = http.get({ host: '127.0.0.1', port, path: '/panes/aaaaaa/watch' }, (res) => {
+        res.setEncoding('utf8');
+        let buf = '';
+        res.on('data', (chunk: string) => {
+          buf += chunk;
+          let i: number;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            lines.push(buf.slice(0, i));
+            buf = buf.slice(i + 1);
+          }
+          if (lines.length === 1 && captured) {
+            captured(Buffer.from('LIVE').toString('base64')); // emit a live chunk
+          } else if (lines.length >= 2) {
+            request.destroy();
+            resolve();
+          }
+        });
+      });
+    });
+    await new Promise((r) => setTimeout(r, 30)); // let the server observe the close
+    server.close();
+
+    const parsed = lines.map((l) => JSON.parse(l) as { data: string });
+    expect(parsed[0].data).toContain('hello world'); // initial scrollback, ANSI-stripped
+    expect(parsed[1].data).toBe('LIVE');
+    expect(unsub).toHaveBeenCalled();
   });
 });
