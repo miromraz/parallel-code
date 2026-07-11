@@ -182,6 +182,16 @@ async function main() {
       fromTaskId: process.env.LMUX_TASK_ID,
     });
     if (status !== 200) die(`lmux: ${body?.error ?? status}`, status === 503 ? 3 : 1);
+    // The pane's PTY spawns a beat after the task is created (reactive render →
+    // SpawnAgent IPC). Wait until it's addressable so an immediate `lmux send`
+    // from the recipe won't 404. Best-effort: give up after ~5s and print anyway.
+    if (body?.agentId) {
+      for (let i = 0; i < 50; i++) {
+        const { body: panes } = await call('GET', '/panes');
+        if (Array.isArray(panes) && panes.some((p) => p.agentId === body.agentId)) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
     console.log(JSON.stringify(body));
     return;
   }

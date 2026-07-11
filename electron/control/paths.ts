@@ -29,3 +29,14 @@ export function lmuxBinDir(): string {
 export function lmuxCliPath(): string {
   return path.join(lmuxBinDir(), 'lmux');
 }
+
+// True once THIS process has successfully bound the control socket. Gates env
+// injection: a second app instance whose bind failed ("already in use") must not
+// hand its panes a foreign LMUX_SOCK / LMUX_AGENT_ID pointing at instance A.
+let controlSocketActive = false;
+export function setControlSocketActive(active: boolean): void {
+  controlSocketActive = active;
+}
+export function isControlSocketActive(): boolean {
+  return controlSocketActive;
+}

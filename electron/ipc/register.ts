@@ -19,6 +19,7 @@ import {
   resolveAgentId,
   subscribeToAgent,
   unsubscribeFromAgent,
+  onPtyEvent,
   isDockerAvailable,
   dockerImageExists,
   buildDockerImage,
@@ -27,6 +28,7 @@ import {
 } from './pty.js';
 import { sendToAgent } from '../control/send.js';
 import { startControlSocket, type ControlSocketHandle } from '../control/socket.js';
+import { setControlSocketActive } from '../control/paths.js';
 import {
   ensurePlansDirectory,
   startPlanWatcher,
@@ -409,6 +411,7 @@ let controlSocket: ControlSocketHandle | null = null;
 export async function stopControlSocket(): Promise<void> {
   const handle = controlSocket;
   controlSocket = null;
+  setControlSocketActive(false);
   if (handle) await handle.close();
 }
 
@@ -1281,9 +1284,16 @@ export function registerAllHandlers(win: BrowserWindow): void {
       createPane: mobileTaskBridge.createPane,
       subscribeToAgent,
       unsubscribeFromAgent,
+      onAgentExit: (agentId: string, cb: () => void) =>
+        onPtyEvent('exit', (id) => {
+          if (id === agentId) cb();
+        }),
     })
       .then((handle) => {
         controlSocket = handle;
+        // Only now do spawned panes get LMUX_* env (see pty.ts) — a second
+        // instance whose bind failed leaves this false and injects nothing.
+        setControlSocketActive(true);
         console.warn(`[lmux] control socket listening at ${handle.sockPath}`);
       })
       .catch((err) => console.warn('[lmux] control socket failed to start:', err));

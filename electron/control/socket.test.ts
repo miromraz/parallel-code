@@ -44,6 +44,7 @@ function baseDeps(overrides: Partial<ControlDeps> = {}): ControlDeps {
     createPane: vi.fn(async () => ({ taskId: 'newT', agentId: 'newA' })),
     subscribeToAgent: vi.fn(() => true),
     unsubscribeFromAgent: vi.fn(() => {}),
+    onAgentExit: vi.fn(() => () => {}),
     ...overrides,
   };
 }
@@ -99,6 +100,23 @@ describe('control handler', () => {
     await withServer(baseDeps(), async (port) => {
       const { status } = await req(port, 'POST', '/panes/aaaaaa/send', { data: 'x'.repeat(5000) });
       expect(status).toBe(413);
+    });
+  });
+
+  it('request body larger than 64KB → 413, not a hang/ECONNRESET', async () => {
+    await withServer(baseDeps(), async (port) => {
+      const { status } = await req(port, 'POST', '/panes', {
+        name: 'x',
+        prompt: 'y'.repeat(70_000),
+      });
+      expect(status).toBe(413);
+    });
+  });
+
+  it('malformed percent-encoded id → 400', async () => {
+    await withServer(baseDeps(), async (port) => {
+      const { status } = await req(port, 'GET', '/panes/%zz/output');
+      expect(status).toBe(400);
     });
   });
 
@@ -187,6 +205,43 @@ describe('control handler', () => {
     const parsed = lines.map((l) => JSON.parse(l) as { data: string });
     expect(parsed[0].data).toContain('hello world'); // initial scrollback, ANSI-stripped
     expect(parsed[1].data).toBe('LIVE');
+    expect(unsub).toHaveBeenCalled();
+  });
+
+  it('GET /watch ends the stream when the pane exits (not just on client close)', async () => {
+    let exitCb: (() => void) | null = null;
+    const unsub = vi.fn(() => {});
+    const deps = baseDeps({
+      subscribeToAgent: () => true,
+      unsubscribeFromAgent: unsub,
+      onAgentExit: (_id, cb) => {
+        exitCb = cb;
+        return () => {};
+      },
+    });
+    const server = http.createServer(createControlHandler(deps));
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as AddressInfo).port;
+
+    let ended = false;
+    await new Promise<void>((resolve) => {
+      http.get({ host: '127.0.0.1', port, path: '/panes/aaaaaa/watch' }, (res) => {
+        res.on('data', () => {
+          // Connected + initial line delivered → simulate the pane exiting.
+          if (exitCb) {
+            const c = exitCb;
+            exitCb = null;
+            c();
+          }
+        });
+        res.on('end', () => {
+          ended = true;
+          resolve();
+        });
+      });
+    });
+    server.close();
+    expect(ended).toBe(true); // stream terminated on pane exit, did not hang
     expect(unsub).toHaveBeenCalled();
   });
 });

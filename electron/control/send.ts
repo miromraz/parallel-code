@@ -1,8 +1,10 @@
 // lmux semantic send: mirror how the app itself delivers a prompt to a pane
 // (FOCUS_IN, then the body wrapped in bracketed-paste markers when the pane has
-// that mode on, then Enter after a short delay). Writes to each agent are
-// serialized so a socket send cannot interleave mid-sequence with another
-// writer (the human typing, or another lmux call).
+// that mode on, then Enter after a short delay). Concurrent lmux sends to the
+// same agent are serialized here so one send's focus/body/Enter can't interleave
+// with another's. Note: this only orders lmux-originated writes — the renderer's
+// own WriteToAgent and the coordinator's prompt writes bypass this queue and can
+// still interleave (same limitation the app already has between those two).
 
 import { writeToAgent, isBracketedPasteEnabled } from '../ipc/pty.js';
 

@@ -38,6 +38,7 @@ export interface ControlDeps {
   createPane(req: CreatePaneRequest): Promise<{ taskId: string; agentId: string }>;
   subscribeToAgent(agentId: string, cb: (encoded: string) => void): boolean;
   unsubscribeFromAgent(agentId: string, cb: (encoded: string) => void): void;
+  onAgentExit(agentId: string, cb: () => void): () => void;
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -75,10 +76,14 @@ function readBody(
     let size = 0;
     let tooBig = false;
     req.on('data', (c: Buffer) => {
+      if (tooBig) return;
       size += c.length;
       if (size > MAX_BODY_BYTES) {
         tooBig = true;
-        req.destroy();
+        // Settle now so the handler can send 413; stop accumulating. (Do NOT
+        // req.destroy() — that fires neither 'end' nor 'error', hanging this
+        // promise and sending a bare ECONNRESET instead of the 413.)
+        resolve({ ok: false });
         return;
       }
       chunks.push(c);
@@ -99,7 +104,14 @@ function readBody(
 
 /** Resolve an agentId, writing the appropriate error response and returning null on failure. */
 function resolveOrRespond(deps: ControlDeps, res: http.ServerResponse, raw: string): string | null {
-  const r = deps.resolveAgentId(decodeURIComponent(raw));
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    sendJson(res, 400, { error: `malformed pane id: ${raw}` });
+    return null;
+  }
+  const r = deps.resolveAgentId(decoded);
   if (r.status === 'ok') return r.agentId;
   if (r.status === 'ambiguous') {
     sendJson(res, 409, { error: `ambiguous pane id: ${raw}` });
@@ -174,7 +186,20 @@ async function handle(
       res.end();
       return;
     }
-    const cleanup = (): void => deps.unsubscribeFromAgent(agentId, cb);
+    let done = false;
+    let offExit = (): void => {};
+    const cleanup = (): void => {
+      if (done) return;
+      done = true;
+      deps.unsubscribeFromAgent(agentId, cb);
+      offExit();
+    };
+    // End the stream (not hang) when the watched pane itself exits — the
+    // subscription is dropped on the PTY side without any client disconnect.
+    offExit = deps.onAgentExit(agentId, () => {
+      cleanup();
+      res.end();
+    });
     req.on('close', cleanup);
     res.on('close', cleanup);
     return; // response stays open — do not end it here

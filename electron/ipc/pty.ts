@@ -9,7 +9,12 @@ import { RingBuffer } from '../remote/ring-buffer.js';
 import { resolveUserShell } from '../user-shell.js';
 import { ensureClaudeSandboxFiles, ensureSandboxExcludes } from './git.js';
 import { debug as logDebug } from '../log.js';
-import { controlSocketPath, lmuxBinDir, lmuxCliPath } from '../control/paths.js';
+import {
+  controlSocketPath,
+  lmuxBinDir,
+  lmuxCliPath,
+  isControlSocketActive,
+} from '../control/paths.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -240,6 +245,9 @@ export function spawnAgent(
     existing.subscribers.clear();
     existing.proc.kill();
     sessions.delete(args.agentId);
+    // Clear stale bracketed-paste state so it doesn't carry onto the respawn
+    // (the onExit handler skips cleanup for a replaced session).
+    bracketedPasteAgents.delete(args.agentId);
   }
 
   const filteredEnv: Record<string, string> = {};
@@ -277,15 +285,18 @@ export function spawnAgent(
   };
 
   // lmux control API: make every host pane addressable + able to address others.
-  // Injected after the override merge so identity can't be clobbered. Not set for
-  // Docker panes (the host socket/CLI aren't in the container — v1 scope).
-  if (!args.dockerMode) {
+  // Injected after the override merge so identity can't be clobbered. Skipped for
+  // Docker panes (the host socket/CLI aren't in the container — v1 scope) and when
+  // this process didn't claim the control socket (a second instance), so panes
+  // never get a foreign LMUX_SOCK.
+  if (!args.dockerMode && isControlSocketActive()) {
     spawnEnv.LMUX_SOCK = controlSocketPath();
     spawnEnv.LMUX_AGENT_ID = args.agentId;
     spawnEnv.LMUX_TASK_ID = args.taskId;
     // Absolute path to the CLI as a fallback for agents/subagents that reset PATH.
     spawnEnv.LMUX_CLI = lmuxCliPath();
-    spawnEnv.PATH = `${lmuxBinDir()}:${spawnEnv.PATH ?? ''}`;
+    const binDir = lmuxBinDir();
+    spawnEnv.PATH = spawnEnv.PATH ? `${binDir}:${spawnEnv.PATH}` : binDir;
   }
 
   // Clear env vars that prevent nested agent sessions
