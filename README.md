@@ -187,10 +187,14 @@ spawns is addressable over a Unix domain socket.
   `$XDG_RUNTIME_DIR/lmux/control.sock` (falls back to
   `~/.parallel-code/lmux/control.sock`).
 - Every pane it spawns gets `lmux` on its `PATH` plus `LMUX_SOCK`,
-  `LMUX_AGENT_ID` (the pane's own id) and `LMUX_TASK_ID` in its environment — so
+  `LMUX_AGENT_ID` (the pane's own id), `LMUX_TASK_ID`, and `LMUX_CLI` (the
+  absolute path to the CLI, a fallback for subagents whose `PATH` is reset) — so
   an agent inside a pane can call `lmux` and immediately address its siblings.
-- `list` / `read` / `send` are served straight from the app's PTYs; `new` creates
-  a task + git worktree through the app's normal task-creation flow.
+- `list` / `read` / `send` / `watch` are served straight from the app's PTYs;
+  `new` creates a task + git worktree through the app's normal task-creation flow.
+- **Agent auto-discovery:** run `lmux install-skill` to drop a Claude Code
+  `SKILL.md` into `~/.claude/skills/lmux/` so skill-aware agents learn the CLI on
+  their own (the skill also ships in-repo at `skills/lmux/SKILL.md`).
 
 > **Security boundary (by design):** the socket has no token — access is gated by
 > the `0700` socket directory. That means **any process running as your user has
@@ -212,6 +216,9 @@ ln -s "$(pwd)/cli/lmux" ~/.local/bin/lmux
 | `lmux read <id> [--lines N]`                                                  | Print a pane's output (ANSI-stripped scrollback)                       |
 | `lmux send <id> "<text>" [--enter] [--raw]`                                   | Send input to a pane (`--enter` presses Return; `--raw` = exact bytes) |
 | `lmux new --name X --prompt "…" [--project P] [--agent claude] [--base main]` | Create a new pane with its own worktree; prints `{taskId, agentId}`    |
+| `lmux watch <id>`                                                             | Stream a pane's live output (NDJSON) until interrupted                 |
+| `lmux rpc <METHOD> <path> [json]`                                             | Raw escape hatch — call any control-socket endpoint directly           |
+| `lmux install-skill [--dir D]`                                                | Install the `SKILL.md` so Claude Code agents auto-discover lmux        |
 | `lmux self`                                                                   | Print this pane's own `agentId`/`taskId` (handy in scripts)            |
 
 `<id>` may be a full agentId or any unambiguous prefix (≥ 6 chars). When run
