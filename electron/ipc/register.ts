@@ -1238,6 +1238,16 @@ export function registerAllHandlers(win: BrowserWindow): void {
     getProjects: () => callRenderer<RemoteProject[]>(IPC.Remote_GetProjectsRequest, {}),
     createTaskFromMobile: (req: { projectId: string; name: string; prompt: string }) =>
       callRenderer<{ taskId: string }>(IPC.Remote_CreateTaskRequest, req),
+    // lmux control socket: create a pane, inferring the project from the caller
+    // pane's task when not given, and returning the new agentId.
+    createPane: (req: {
+      name: string;
+      prompt?: string;
+      fromTaskId?: string;
+      project?: string;
+      agent?: string;
+      base?: string;
+    }) => callRenderer<{ taskId: string; agentId: string }>(IPC.Remote_CreateTaskRequest, req),
   };
 
   ipcMain.handle(IPC.GeneratePairingPin, () => {

@@ -14,9 +14,30 @@ interface RendererRequest {
 }
 
 interface CreateTaskRequest extends RendererRequest {
-  projectId: string;
+  // Mobile passes projectId directly; lmux passes `project` (id or name) or
+  // infers it from the caller pane's `fromTaskId`.
+  projectId?: string;
+  project?: string;
+  fromTaskId?: string;
   name: string;
   prompt: string;
+  agent?: string; // lmux: agent id or name; default = last/first used
+  base?: string; // lmux: base branch; default = project default / main
+}
+
+/** Resolve which project a create-task request targets (mobile or lmux). */
+function resolveProjectId(req: CreateTaskRequest): string | undefined {
+  if (req.projectId) return req.projectId;
+  if (req.project) {
+    const wanted = req.project;
+    const p = store.projects.find(
+      (proj) => proj.id === wanted || proj.name.toLowerCase() === wanted.toLowerCase(),
+    );
+    if (p) return p.id;
+  }
+  if (req.fromTaskId) return store.tasks[req.fromTaskId]?.projectId;
+  if (store.projects.length === 1) return store.projects[0].id;
+  return undefined;
 }
 
 function reply(reqId: string, ok: boolean, data?: unknown, error?: string): void {
@@ -34,24 +55,34 @@ function handleGetProjects(req: RendererRequest): void {
 
 async function handleCreateTask(req: CreateTaskRequest): Promise<void> {
   try {
-    const project = store.projects.find((p) => p.id === req.projectId);
+    const projectId = resolveProjectId(req);
+    if (!projectId) throw new Error('no project (pass --project)');
+    const project = store.projects.find((p) => p.id === projectId);
     if (!project) throw new Error('Project not found');
 
-    // Default agent: the last one used, else the first available (mirrors the
-    // New Task dialog's initial selection).
-    const agentDef =
-      store.availableAgents.find((a) => a.id === store.lastAgentId) ?? store.availableAgents[0];
-    if (!agentDef) throw new Error('No agent configured');
+    // Agent: explicit (by id or name) for lmux, else the last one used / first
+    // available (mirrors the New Task dialog's initial selection).
+    const wantedAgent = req.agent;
+    const agentDef = wantedAgent
+      ? store.availableAgents.find(
+          (a) => a.id === wantedAgent || a.name.toLowerCase() === wantedAgent.toLowerCase(),
+        )
+      : (store.availableAgents.find((a) => a.id === store.lastAgentId) ?? store.availableAgents[0]);
+    if (!agentDef) {
+      throw new Error(wantedAgent ? `Unknown agent: ${wantedAgent}` : 'No agent configured');
+    }
 
     // Non-git projects can't use worktree isolation; fall back to working
     // directly in the project folder.
     const isGit = project.isGitRepo !== false;
-    let baseBranch = '';
+    let baseBranch = req.base ?? '';
     let symlinkDirs: string[] = [];
     if (isGit) {
-      baseBranch =
-        project.defaultBaseBranch ??
-        (await invoke<string>(IPC.GetMainBranch, { projectRoot: project.path }));
+      if (!baseBranch) {
+        baseBranch =
+          project.defaultBaseBranch ??
+          (await invoke<string>(IPC.GetMainBranch, { projectRoot: project.path }));
+      }
       // Match the desktop New Task default: symlink all gitignored dirs (e.g.
       // node_modules) into the worktree so the agent has a working environment.
       symlinkDirs = await invoke<string[]>(IPC.GetGitignoredDirs, { projectRoot: project.path });
@@ -60,13 +91,14 @@ async function handleCreateTask(req: CreateTaskRequest): Promise<void> {
     const taskId = await createTask({
       name: req.name,
       agentDef,
-      projectId: req.projectId,
+      projectId,
       gitIsolation: isGit ? 'worktree' : 'none',
       baseBranch,
       symlinkDirs,
       initialPrompt: req.prompt,
     });
-    reply(req.reqId, true, { taskId });
+    const agentId = store.tasks[taskId]?.selectedAgentId ?? store.tasks[taskId]?.agentIds[0];
+    reply(req.reqId, true, { taskId, agentId });
   } catch (err) {
     reply(req.reqId, false, undefined, err instanceof Error ? err.message : String(err));
   }
